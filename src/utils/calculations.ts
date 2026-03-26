@@ -1,8 +1,8 @@
-import type { ProductLine, Cotizacion, ResultadoProducto, ResultadoCotizacion, CostoAdicional } from '../types';
+import type { ProductLine, Cotizacion, ResultadoProducto, ResultadoCotizacion, CostoProrrateado } from '../types';
 import { getHSCode } from '../data/hsCodes';
 
-const IVA_RATE = 0.15;       // 15% IVA Ecuador
-const FODINFA_RATE = 0.005;  // 0.5% FODINFA
+const IVA_RATE = 0.15;
+const FODINFA_RATE = 0.005;
 
 export function calcularCIF(producto: ProductLine): { cif: number; fob: number; flete: number; seguro: number } {
   const fob = producto.fob;
@@ -10,36 +10,29 @@ export function calcularCIF(producto: ProductLine): { cif: number; fob: number; 
   const seguro = producto.usarPorcentajeSeguro
     ? fob * (producto.seguroPorcentaje / 100)
     : producto.seguro;
-
   const cif = fob + flete + seguro;
   return { cif, fob, flete, seguro };
 }
 
-export function calcularProducto(producto: ProductLine): ResultadoProducto {
+export function calcularProducto(producto: ProductLine): Omit<ResultadoProducto, 'costosProrrateados' | 'totalCostosAdicionales' | 'costoTotalFinal' | 'costoUnitarioFinal'> {
   const hsInfo = getHSCode(producto.hsCode);
   const { cif, flete, seguro } = calcularCIF(producto);
 
-  // Ad Valorem
   const tasaAdValorem = hsInfo ? hsInfo.adValorem / 100 : 0;
   const adValorem = cif * tasaAdValorem;
 
-  // FODINFA (0.5% del CIF si aplica)
   const fodinfa = (hsInfo && hsInfo.fodinfa) ? cif * FODINFA_RATE : 0;
 
-  // ICE (sobre CIF + Ad Valorem + FODINFA)
   const baseICE = cif + adValorem + fodinfa;
   const tasaICE = hsInfo ? hsInfo.ice / 100 : 0;
   const ice = baseICE * tasaICE;
 
-  // Salvaguardia
   const tasaSalvaguardia = (hsInfo && hsInfo.salvaguardia) ? hsInfo.salvaguardia / 100 : 0;
   const salvaguardia = cif * tasaSalvaguardia;
 
-  // IVA (sobre CIF + Ad Valorem + FODINFA + ICE + Salvaguardia)
   const baseIVA = cif + adValorem + fodinfa + ice + salvaguardia;
   const iva = baseIVA * IVA_RATE;
 
-  // Totales
   const totalTributos = adValorem + fodinfa + ice + salvaguardia + iva;
   const totalCIF = cif + totalTributos;
   const costoUnitario = producto.cantidad > 0 ? totalCIF / producto.cantidad : totalCIF;
@@ -61,24 +54,46 @@ export function calcularProducto(producto: ProductLine): ResultadoProducto {
 }
 
 export function calcularCotizacion(cotizacion: Cotizacion): ResultadoCotizacion {
-  const productos = cotizacion.productos.map(calcularProducto);
+  const productosBase = cotizacion.productos.map(calcularProducto);
 
-  const totalFOB = productos.reduce((s, p) => s + p.producto.fob, 0);
-  const totalFlete = productos.reduce((s, p) => s + p.producto.flete, 0);
-  const totalSeguro = productos.reduce((s, p) => s + p.producto.seguro, 0);
-  const totalCIF = productos.reduce((s, p) => s + p.cif, 0);
-  const totalAdValorem = productos.reduce((s, p) => s + p.adValorem, 0);
-  const totalFODINFA = productos.reduce((s, p) => s + p.fodinfa, 0);
-  const totalICE = productos.reduce((s, p) => s + p.ice, 0);
-  const totalSalvaguardia = productos.reduce((s, p) => s + p.salvaguardia, 0);
-  const totalIVA = productos.reduce((s, p) => s + p.iva, 0);
+  const totalFOB = productosBase.reduce((s, p) => s + p.producto.fob, 0);
+  const totalFlete = productosBase.reduce((s, p) => s + p.producto.flete, 0);
+  const totalSeguro = productosBase.reduce((s, p) => s + p.producto.seguro, 0);
+  const totalCIF = productosBase.reduce((s, p) => s + p.cif, 0);
+  const totalAdValorem = productosBase.reduce((s, p) => s + p.adValorem, 0);
+  const totalFODINFA = productosBase.reduce((s, p) => s + p.fodinfa, 0);
+  const totalICE = productosBase.reduce((s, p) => s + p.ice, 0);
+  const totalSalvaguardia = productosBase.reduce((s, p) => s + p.salvaguardia, 0);
+  const totalIVA = productosBase.reduce((s, p) => s + p.iva, 0);
   const totalTributos = totalAdValorem + totalFODINFA + totalICE + totalSalvaguardia + totalIVA;
 
-  // Costos adicionales
-  const totalCostosAdicionales = cotizacion.costosAdicionales.reduce((s, c: CostoAdicional) => {
-    if (c.tipo === 'fijo') return s + c.monto;
-    return s + (totalCIF * c.monto / 100);
-  }, 0);
+  // Costos adicionales — solo los que tienen monto > 0
+  const costosActivos = cotizacion.costosAdicionales.filter(c => c.monto > 0);
+  const totalCostosAdicionales = costosActivos.reduce((s, c) => s + c.monto, 0);
+
+  // Prorrateo por FOB proporcional de cada producto
+  const productos: ResultadoProducto[] = productosBase.map(pb => {
+    const participacionFOB = totalFOB > 0 ? pb.producto.fob / totalFOB : (1 / productosBase.length);
+
+    const costosProrrateados: CostoProrrateado[] = costosActivos.map(c => ({
+      id: c.id,
+      descripcion: c.descripcion,
+      montoTotal: c.monto,
+      montoProrrateo: c.monto * participacionFOB,
+    }));
+
+    const totalCostosProducto = costosProrrateados.reduce((s, c) => s + c.montoProrrateo, 0);
+    const costoTotalFinal = pb.totalCIF + totalCostosProducto;
+    const costoUnitarioFinal = pb.producto.cantidad > 0 ? costoTotalFinal / pb.producto.cantidad : costoTotalFinal;
+
+    return {
+      ...pb,
+      costosProrrateados,
+      totalCostosAdicionales: totalCostosProducto,
+      costoTotalFinal,
+      costoUnitarioFinal,
+    };
+  });
 
   const costoTotal = totalCIF + totalTributos + totalCostosAdicionales;
 

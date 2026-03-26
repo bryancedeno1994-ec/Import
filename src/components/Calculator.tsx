@@ -1,9 +1,11 @@
 import { useState, useCallback } from 'react';
 import { Plus, Calculator as CalcIcon, ChevronDown, ChevronUp } from 'lucide-react';
-import type { Cotizacion, ProductLine, CostoAdicional, ResultadoCotizacion } from '../types';
+import type { Cotizacion, ProductLine, ResultadoCotizacion } from '../types';
 import { calcularCotizacion, generarId } from '../utils/calculations';
+import { crearCostosPredefinidos } from '../data/costosAdicionales';
 import { ProductForm } from './ProductForm';
 import { ResultsPanel } from './ResultsPanel';
+import { CostosAdicionalesPanel } from './CostosAdicionalesPanel';
 
 const PAISES = ['China', 'Estados Unidos', 'Colombia', 'Perú', 'Brasil', 'México', 'España', 'Alemania', 'Italia', 'Chile', 'Argentina', 'Japón', 'Corea del Sur', 'India', 'Turquía', 'Otro'];
 const INCOTERMS = ['FOB', 'EXW', 'CIF', 'CFR'] as const;
@@ -31,7 +33,7 @@ function nuevaCotizacion(): Cotizacion {
     destino: 'Ecuador',
     incoterm: 'FOB',
     productos: [nuevoProducto()],
-    costosAdicionales: [],
+    costosAdicionales: crearCostosPredefinidos(),
     notas: '',
   };
 }
@@ -42,9 +44,12 @@ interface Props {
 }
 
 export function Calculator({ onSave, initialData }: Props) {
-  const [cotizacion, setCotizacion] = useState<Cotizacion>(initialData ?? nuevaCotizacion());
+  const [cotizacion, setCotizacion] = useState<Cotizacion>(() => {
+    if (initialData) return initialData;
+    return nuevaCotizacion();
+  });
   const [resultado, setResultado] = useState<ResultadoCotizacion | null>(null);
-  const [showAdicionales, setShowAdicionales] = useState(false);
+  const [showAdicionales, setShowAdicionales] = useState(true);
   const [showNotas, setShowNotas] = useState(false);
 
   const update = (fields: Partial<Cotizacion>) => setCotizacion(c => ({ ...c, ...fields }));
@@ -59,21 +64,8 @@ export function Calculator({ onSave, initialData }: Props) {
     setCotizacion(c => ({ ...c, productos: c.productos.filter(p => p.id !== id) }));
   };
 
-  const addCostoAdicional = () => {
-    const nuevo: CostoAdicional = { id: generarId(), descripcion: '', monto: 0, tipo: 'fijo' };
-    update({ costosAdicionales: [...cotizacion.costosAdicionales, nuevo] });
-  };
-
-  const updateCostoAdicional = (id: string, fields: Partial<CostoAdicional>) => {
-    setCotizacion(c => ({
-      ...c,
-      costosAdicionales: c.costosAdicionales.map(x => x.id === id ? { ...x, ...fields } : x),
-    }));
-  };
-
-  const removeCostoAdicional = (id: string) => {
-    setCotizacion(c => ({ ...c, costosAdicionales: c.costosAdicionales.filter(x => x.id !== id) }));
-  };
+  const totalFOB = cotizacion.productos.reduce((s, p) => s + p.fob, 0);
+  const totalCostosIngresados = cotizacion.costosAdicionales.filter(c => c.monto > 0).length;
 
   const calcular = () => {
     const res = calcularCotizacion(cotizacion);
@@ -173,67 +165,30 @@ export function Calculator({ onSave, initialData }: Props) {
           ))}
         </div>
 
-        {/* Costos adicionales */}
+        {/* Costos adicionales – lista predefinida */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <button
             onClick={() => setShowAdicionales(s => !s)}
             className="w-full flex items-center justify-between px-5 py-4 text-left"
           >
-            <span className="font-semibold text-slate-700">
-              Costos Adicionales
-              {cotizacion.costosAdicionales.length > 0 && (
-                <span className="ml-2 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">
-                  {cotizacion.costosAdicionales.length}
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-slate-700">Costos Adicionales y Logística</span>
+              {totalCostosIngresados > 0 && (
+                <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">
+                  {totalCostosIngresados} con valor
                 </span>
               )}
-            </span>
+            </div>
             {showAdicionales ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
           </button>
 
           {showAdicionales && (
-            <div className="px-5 pb-5 space-y-3 border-t border-slate-100 pt-4">
-              <p className="text-xs text-slate-500">Agente aduanero, bodegaje, transporte interno, etc.</p>
-              {cotizacion.costosAdicionales.map(c => (
-                <div key={c.id} className="grid grid-cols-12 gap-2 items-center">
-                  <input
-                    type="text"
-                    value={c.descripcion}
-                    onChange={e => updateCostoAdicional(c.id, { descripcion: e.target.value })}
-                    placeholder="Descripción"
-                    className="col-span-4 px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                  <select
-                    value={c.tipo}
-                    onChange={e => updateCostoAdicional(c.id, { tipo: e.target.value as 'fijo' | 'porcentaje_cif' })}
-                    className="col-span-3 px-2 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
-                  >
-                    <option value="fijo">Monto fijo</option>
-                    <option value="porcentaje_cif">% del CIF</option>
-                  </select>
-                  <div className="col-span-4 relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm">
-                      {c.tipo === 'fijo' ? '$' : '%'}
-                    </span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={c.monto || ''}
-                      onChange={e => updateCostoAdicional(c.id, { monto: parseFloat(e.target.value) || 0 })}
-                      placeholder="0.00"
-                      className="w-full pl-7 pr-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <button onClick={() => removeCostoAdicional(c.id)} className="col-span-1 text-red-400 hover:text-red-600 text-lg font-bold">×</button>
-                </div>
-              ))}
-              <button
-                onClick={addCostoAdicional}
-                className="flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-700 font-medium"
-              >
-                <Plus className="w-4 h-4" />
-                Agregar costo
-              </button>
+            <div className="px-5 pb-5 border-t border-slate-100 pt-4">
+              <CostosAdicionalesPanel
+                costos={cotizacion.costosAdicionales}
+                totalFOB={totalFOB}
+                onChange={costos => update({ costosAdicionales: costos })}
+              />
             </div>
           )}
         </div>
